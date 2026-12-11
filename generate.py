@@ -11,7 +11,7 @@ INFO = [
     ("CGPA", "9.3"),
     ("Experience", "AI Eng Intern, Scholera (Sep-Dec 26)"),
     ("Experience", "SDE Intern, CreatED (May-Aug 26)"),
-    ("Mentor", "Computer Science (Apr 26 - Present)"),
+    ("Mentor", "CreatED (Apr 26 - Present)"),
     ("Languages", "Python, Java, C"),
     ("AI/ML", "PyTorch, TensorFlow, OpenCV"),
     ("Web", "React, Node.js, FastAPI"),
