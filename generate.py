@@ -3,6 +3,7 @@ import json, os, urllib.request
 from html import escape
 
 USER = "Namrata-205"
+MAX_COMMIT = 10000  # commits changing more lines than this are not counted
 HEADLINE = "Namrata Dalvi - AI/ML Engineer | Software Developer"
 # (key, value) rows; a key with value None is a section heading. Keep rows under 58 characters.
 INFO = [
@@ -24,21 +25,59 @@ INFO = [
     ("GitHub Stats", None),
 ]
 
-def stats():
-    token = os.environ.get("GITHUB_TOKEN")
-    if not token:
-        return [("Repos", "--"), ("Stars", "--"), ("Followers", "--"), ("Contributions", "--")]
-    query = """query($u:String!){user(login:$u){followers{totalCount}
-      repositories(first:100,ownerAffiliations:OWNER,privacy:PUBLIC){totalCount nodes{stargazerCount}}
-      contributionsCollection{contributionCalendar{totalContributions}}}}"""
+def gql(query, **variables):
     req = urllib.request.Request("https://api.github.com/graphql",
-        json.dumps({"query": query, "variables": {"u": USER}}).encode(),
-        {"Authorization": "bearer " + token})
-    u = json.load(urllib.request.urlopen(req, timeout=60))["data"]["user"]
+        json.dumps({"query": query, "variables": variables}).encode(),
+        {"Authorization": "bearer " + os.environ["GITHUB_TOKEN"]})
+    body = json.load(urllib.request.urlopen(req, timeout=60))
+    if "errors" in body:
+        raise RuntimeError(body["errors"])
+    return body["data"]
+
+def lines_of_code(user_id):
+    """Lines added and deleted by you in public, non-fork repos (default branch)."""
+    repos_q = """query($u:String!,$c:String){user(login:$u){repositories(first:100,after:$c,privacy:PUBLIC,isFork:false,
+      ownerAffiliations:[OWNER,COLLABORATOR,ORGANIZATION_MEMBER]){pageInfo{hasNextPage endCursor} nodes{id}}}}"""
+    commits_q = """query($r:ID!,$a:ID!,$c:String){node(id:$r){... on Repository{defaultBranchRef{target{... on Commit{
+      history(first:100,after:$c,author:{id:$a}){pageInfo{hasNextPage endCursor} nodes{additions deletions}}}}}}}}"""
+    repos, cursor = [], None
+    while True:
+        page = gql(repos_q, u=USER, c=cursor)["user"]["repositories"]
+        repos += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        cursor = page["pageInfo"]["endCursor"]
+    added = deleted = 0
+    for repo in repos:
+        cursor = None
+        while True:
+            ref = gql(commits_q, r=repo["id"], a=user_id, c=cursor)["node"]["defaultBranchRef"]
+            if not ref:  # empty repo
+                break
+            page = ref["target"]["history"]
+            for n in page["nodes"]:
+                if n["additions"] + n["deletions"] <= MAX_COMMIT:  # skip bulk imports, datasets, lock files
+                    added += n["additions"]
+                    deleted += n["deletions"]
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+    return added, deleted
+
+def stats():
+    names = ["Repos", "Stars", "Followers", "Contributions", "Merged PRs", "Lines of Code"]
+    if not os.environ.get("GITHUB_TOKEN"):
+        return [(n, "--") for n in names]
+    u = gql("""query($u:String!){user(login:$u){id followers{totalCount}
+      repositories(first:100,ownerAffiliations:OWNER,privacy:PUBLIC){totalCount nodes{stargazerCount}}
+      contributionsCollection{contributionCalendar{totalContributions}}
+      pullRequests(states:MERGED){totalCount}}}""", u=USER)["user"]
     r = u["repositories"]
-    return [("Repos", r["totalCount"]), ("Stars", sum(n["stargazerCount"] for n in r["nodes"])),
-            ("Followers", u["followers"]["totalCount"]),
-            ("Contributions", f'{u["contributionsCollection"]["contributionCalendar"]["totalContributions"]} (last year)')]
+    added, deleted = lines_of_code(u["id"])
+    return list(zip(names, [
+        r["totalCount"], sum(n["stargazerCount"] for n in r["nodes"]), u["followers"]["totalCount"],
+        f'{u["contributionsCollection"]["contributionCalendar"]["totalContributions"]} (last year)',
+        u["pullRequests"]["totalCount"], f"{added - deleted:,} (+{added:,} / -{deleted:,})"]))
 
 def art():
     """Returns (lines, font size)."""
